@@ -1,0 +1,58 @@
+#!/bin/bash
+# =============================================================================
+# Check_MK Local Check: Stromausfälle gesamt (Deutschland)
+# =============================================================================
+# Quelle: api-public.stoerungsauskunft.de (Westenergie Netzservice GmbH)
+# Hinweis: Inoffizielle API – nur für privaten/nicht-kommerziellen Gebrauch.
+#
+# Installation:
+#   sudo cp stromausfaelle_gesamt /usr/lib/check_mk_agent/local/300/
+#   sudo chmod +x /usr/lib/check_mk_agent/local/300/stromausfaelle_gesamt
+#
+# Ausgabe:
+#   Zwei separate Check_MK Service-Items:
+#     - Stromausfaelle_Offiziell   (von Netzbetreibern bestätigt)
+#     - Stromausfaelle_Nutzermeldungen (von Nutzern gemeldet)
+# =============================================================================
+
+AUTH="Basic ZnJvbnRlbmQ6ZnJvbnRlbmQ="
+BASE_URL="https://api-public.stoerungsauskunft.de/api/v1/public"
+TIMEOUT=10
+
+# --- Daten abrufen ---
+
+OUTAGES=$(curl -sf --max-time "$TIMEOUT" \
+  -H "Authorization: $AUTH" \
+  -H "cashetransfer: no-cache" \
+  -H "Accept: application/json" \
+  "$BASE_URL/outages?SectorType=1")
+
+USERNOTIF=$(curl -sf --max-time "$TIMEOUT" \
+  -H "Authorization: $AUTH" \
+  -H "cashetransfer: no-cache" \
+  -H "Accept: application/json" \
+  "$BASE_URL/usernotification?CountryCode=DE&SectorType=1&IncludeDisabled=false")
+
+# --- Auswerten ---
+
+if [ -z "$OUTAGES" ]; then
+  echo "3 Stromausfaelle_Offiziell count=0 UNKNOWN - Keine Antwort von der API"
+else
+  COUNT_OFF=$(echo "$OUTAGES" | jq '. | length' 2>/dev/null)
+  if [ -z "$COUNT_OFF" ] || ! [[ "$COUNT_OFF" =~ ^[0-9]+$ ]]; then
+    echo "3 Stromausfaelle_Offiziell count=0 UNKNOWN - Ungültige API-Antwort"
+  else
+    echo "0 Stromausfaelle_Offiziell count=$COUNT_OFF OK - $COUNT_OFF bestätigte Ausfälle (DE gesamt)"
+  fi
+fi
+
+if [ -z "$USERNOTIF" ]; then
+  echo "3 Stromausfaelle_Nutzermeldungen count=0 UNKNOWN - Keine Antwort von der API"
+else
+  COUNT_USR=$(echo "$USERNOTIF" | jq '. | length' 2>/dev/null)
+  if [ -z "$COUNT_USR" ] || ! [[ "$COUNT_USR" =~ ^[0-9]+$ ]]; then
+    echo "3 Stromausfaelle_Nutzermeldungen count=0 UNKNOWN - Ungültige API-Antwort"
+  else
+    echo "0 Stromausfaelle_Nutzermeldungen count=$COUNT_USR OK - $COUNT_USR Nutzermeldungen (DE gesamt)"
+  fi
+fi

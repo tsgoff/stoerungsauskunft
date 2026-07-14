@@ -1,0 +1,90 @@
+#!/bin/bash
+# =============================================================================
+# Check_MK Local Check: Stromausfälle nach Postleitzahl
+# =============================================================================
+# Quelle: api-public.stoerungsauskunft.de (Westenergie Netzservice GmbH)
+# Hinweis: Inoffizielle API – nur für privaten/nicht-kommerziellen Gebrauch.
+#
+# Konfiguration:
+#   PLZ       - Zu überwachende Postleitzahl (5-stellig)
+#   WARN_OFF  - Anzahl offizieller Ausfälle für WARNING-Status (0 = bei 1+)
+#   CRIT_OFF  - Anzahl offizieller Ausfälle für CRITICAL-Status
+#   WARN_USR  - Anzahl Nutzermeldungen für WARNING-Status
+#   CRIT_USR  - Anzahl Nutzermeldungen für CRITICAL-Status
+#
+# Installation:
+#   sudo cp stromausfaelle_lokal /usr/lib/check_mk_agent/local/300/
+#   sudo chmod +x /usr/lib/check_mk_agent/local/300/stromausfaelle_lokal
+# =============================================================================
+
+# ===== KONFIGURATION (hier anpassen) =========================================
+PLZ="85391"    # Deine Postleitzahl
+WARN_OFF=1     # ab dieser Anzahl offizieller Ausfälle -> WARNING
+CRIT_OFF=3     # ab dieser Anzahl offizieller Ausfälle -> CRITICAL
+WARN_USR=3     # ab dieser Anzahl Nutzermeldungen -> WARNING
+CRIT_USR=10    # ab dieser Anzahl Nutzermeldungen -> CRITICAL
+# =============================================================================
+
+AUTH="Basic ZnJvbnRlbmQ6ZnJvbnRlbmQ="
+BASE_URL="https://api-public.stoerungsauskunft.de/api/v1/public"
+TIMEOUT=10
+
+# --- Hilfsfunktion: Status ausgeben ---
+# $1 = Item-Name, $2 = Anzahl, $3 = WARN-Schwelle, $4 = CRIT-Schwelle, $5 = Beschreibung
+check_output() {
+  local item="$1"
+  local count="$2"
+  local warn="$3"
+  local crit="$4"
+  local desc="$5"
+
+  local perf="count=${count};${warn};${crit}"
+
+  if [ "$count" -ge "$crit" ]; then
+    echo "2 ${item} ${perf} CRITICAL - ${count} ${desc} in PLZ ${PLZ}"
+  elif [ "$count" -ge "$warn" ]; then
+    echo "1 ${item} ${perf} WARNING - ${count} ${desc} in PLZ ${PLZ}"
+  else
+    echo "0 ${item} ${perf} OK - Keine ${desc} in PLZ ${PLZ}"
+  fi
+}
+
+# --- Offizielle Ausfälle abrufen und filtern ---
+
+OUTAGES=$(curl -sf --max-time "$TIMEOUT" \
+  -H "Authorization: $AUTH" \
+  -H "cashetransfer: no-cache" \
+  -H "Accept: application/json" \
+  "$BASE_URL/outages?SectorType=1")
+
+if [ -z "$OUTAGES" ]; then
+  echo "3 Stromausfall_${PLZ}_Offiziell count=0 UNKNOWN - Keine Antwort von der API"
+else
+  COUNT_OFF=$(echo "$OUTAGES" | \
+    jq --arg plz "$PLZ" '[.[] | select(.postalCode == $plz)] | length' 2>/dev/null)
+  if [ -z "$COUNT_OFF" ] || ! [[ "$COUNT_OFF" =~ ^[0-9]+$ ]]; then
+    echo "3 Stromausfall_${PLZ}_Offiziell count=0 UNKNOWN - Ungültige API-Antwort"
+  else
+    check_output "Stromausfall_${PLZ}_Offiziell" "$COUNT_OFF" "$WARN_OFF" "$CRIT_OFF" "bestätigte Ausfälle"
+  fi
+fi
+
+# --- Nutzermeldungen abrufen und filtern ---
+
+USERNOTIF=$(curl -sf --max-time "$TIMEOUT" \
+  -H "Authorization: $AUTH" \
+  -H "cashetransfer: no-cache" \
+  -H "Accept: application/json" \
+  "$BASE_URL/usernotification?CountryCode=DE&SectorType=1&IncludeDisabled=false")
+
+if [ -z "$USERNOTIF" ]; then
+  echo "3 Stromausfall_${PLZ}_Nutzermeldungen count=0 UNKNOWN - Keine Antwort von der API"
+else
+  COUNT_USR=$(echo "$USERNOTIF" | \
+    jq --arg plz "$PLZ" '[.[] | select(.postalCode == $plz)] | length' 2>/dev/null)
+  if [ -z "$COUNT_USR" ] || ! [[ "$COUNT_USR" =~ ^[0-9]+$ ]]; then
+    echo "3 Stromausfall_${PLZ}_Nutzermeldungen count=0 UNKNOWN - Ungültige API-Antwort"
+  else
+    check_output "Stromausfall_${PLZ}_Nutzermeldungen" "$COUNT_USR" "$WARN_USR" "$CRIT_USR" "Nutzermeldungen"
+  fi
+fi
